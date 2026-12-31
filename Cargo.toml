@@ -1,0 +1,11 @@
+[package]
+name = "ascii-wallpaper"
+version = "0.1.0"
+edition = "2021"
+description = "Генератор анимированных ASCII-обоев (MP4, бесшовный цикл)"
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
