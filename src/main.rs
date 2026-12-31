@@ -7,6 +7,7 @@
 //! Кадры рендерятся в память и передаются в ffmpeg через stdin (rawvideo rgb24),
 //! который кодирует H.264 в MP4. Проект не имеет внешних зависимостей Rust.
 
+mod arch;
 mod font;
 
 use std::f32::consts::PI;
@@ -34,7 +35,7 @@ const OBJ_STOPS: [[f32; 3]; 7] = [
 ];
 const BG_PAL_LEN: usize = 12;
 const OBJ_PAL_LEN: usize = 18;
-const GLOW_DIV: usize = 8;
+pub(crate) const GLOW_DIV: usize = 8;
 const TORUS_R: f32 = 1.55;
 const TORUS_MINOR_R: f32 = 0.56;
 const TORUS_NU: usize = 260;
@@ -43,6 +44,7 @@ const TORUS_NV: usize = 92;
 // ---------- параметры командной строки ----------
 
 struct Options {
+    scene: String,
     width: usize,
     height: usize,
     fps: u32,
@@ -58,7 +60,7 @@ fn die(msg: &str) -> ! {
 
 fn usage() -> ! {
     println!(
-        "ascii-wallpaper [--width 1920] [--height 1080] [--fps 24] [--duration 12] \
+        "ascii-wallpaper [--scene torus|arch] [--width 1920] [--height 1080] [--fps 24] [--duration 12] \
          [--out ascii-wallpaper.mp4] [--ffmpeg ffmpeg]\n\
          Переменная окружения FFMPEG тоже задаёт путь к ffmpeg."
     );
@@ -67,6 +69,7 @@ fn usage() -> ! {
 
 fn parse_args() -> Options {
     let mut o = Options {
+        scene: "torus".into(),
         width: 1920,
         height: 1080,
         fps: 24,
@@ -87,9 +90,13 @@ fn parse_args() -> Options {
             "--duration" => o.duration = value().parse().unwrap_or_else(|_| die("--duration")),
             "--out" => o.out = value(),
             "--ffmpeg" => o.ffmpeg = value(),
+            "--scene" => o.scene = value(),
             "-h" | "--help" => usage(),
             other => die(&format!("неизвестный параметр {other}")),
         }
+    }
+    if o.scene != "torus" && o.scene != "arch" {
+        die("--scene: torus или arch");
     }
     if o.width % 2 != 0 || o.height % 2 != 0 {
         die("ширина и высота должны быть чётными (требование yuv420p)");
@@ -161,7 +168,7 @@ fn palette(stops: &[[f32; 3]], n: usize) -> Vec<[f32; 3]> {
 }
 
 /// Детерминированный генератор случайных чисел (xorshift64*).
-struct Rng(u64);
+pub(crate) struct Rng(pub u64);
 
 impl Rng {
     fn next_u64(&mut self) -> u64 {
@@ -172,7 +179,7 @@ impl Rng {
     }
 
     /// Равномерное число в [0, 1).
-    fn unit(&mut self) -> f32 {
+    pub(crate) fn unit(&mut self) -> f32 {
         (self.next_u64() >> 40) as f32 / (1u64 << 24) as f32
     }
 }
@@ -406,7 +413,7 @@ fn render(s: &Scene, t: f32, out: &mut [f32]) {
 }
 
 /// Три прохода box-blur дают приближение к гауссовскому размытию.
-fn blur_box3(src: &[[f32; 3]], w: usize, h: usize, radius: usize) -> Vec<[f32; 3]> {
+pub(crate) fn blur_box3(src: &[[f32; 3]], w: usize, h: usize, radius: usize) -> Vec<[f32; 3]> {
     let mut a = src.to_vec();
     for _ in 0..3 {
         a = box_pass(&a, w, h, radius, true);
@@ -438,7 +445,7 @@ fn box_pass(src: &[[f32; 3]], w: usize, h: usize, rad: usize, horizontal: bool) 
     dst
 }
 
-fn sample_bilinear(g: &[[f32; 3]], w: usize, x: f32, y: f32) -> [f32; 3] {
+pub(crate) fn sample_bilinear(g: &[[f32; 3]], w: usize, x: f32, y: f32) -> [f32; 3] {
     let x0 = x.floor() as usize;
     let y0 = y.floor() as usize;
     let x1 = (x0 + 1).min(w - 1);
@@ -465,7 +472,13 @@ fn main() {
     if frames == 0 {
         die("длительность и fps дают ноль кадров");
     }
-    let scene = Scene::new(o.width, o.height);
+    let render_fn: Box<dyn Fn(f32, &mut [f32])> = if o.scene == "arch" {
+        let a = arch::ArchScene::new(o.width, o.height);
+        Box::new(move |t, buf| arch::render(&a, t, buf))
+    } else {
+        let sc = Scene::new(o.width, o.height);
+        Box::new(move |t, buf| render(&sc, t, buf))
+    };
     let size = format!("{}x{}", o.width, o.height);
     let fps = o.fps.to_string();
 
@@ -484,7 +497,7 @@ fn main() {
 
     for i in 0..frames {
         let t = i as f32 / frames as f32;
-        render(&scene, t, &mut float_buf);
+        render_fn(t, &mut float_buf);
         for (b, f) in bytes.iter_mut().zip(&float_buf) {
             *b = f.round().clamp(0.0, 255.0) as u8;
         }
